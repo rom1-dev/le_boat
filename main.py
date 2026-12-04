@@ -20,7 +20,8 @@ IGNORED_CHANNELS = [
     "690562112795312198",
     "1389951627787768020"
 ]
-SUGGESTIONS_CHANNEL_ID = "1565418572715524286"
+MINECRAFT_CHANNEL = "1301058580379865098"
+SUGGESTION_CHANNELS = ["1565418572715524286", "1578554568537538580"]
 
 # Définit le préfixe des commandes (par exemple, "!ping" pour appeler la commande "ping")
 bot = commands.Bot(command_prefix="!", intents=intents)
@@ -107,7 +108,18 @@ async def on_message(message):
     #         content_to_repeat = message_content[8:]
     #         await message.channel.send(content_to_repeat)
     
-
+    # process la commande si elle vient de #minecraft-chat de la boucherie de papi
+    if message.author.bot and str(message.channel.id) == MINECRAFT_CHANNEL:
+        # Optionnel : filtrer uniquement un bot/webhook précis
+        # if message.author.id == BOT_PONT_ID:
+        # print(f"bot : {message.author.bot=}, {str(message.channel.id) == MINECRAFT_CHANNEL}, {repr(message.content)=}")
+        ctx = await bot.get_context(message)
+        if ctx.valid:
+            await bot.invoke(ctx)
+        return
+    # else:
+    #     print(f"nobot : {message.author.bot=}, {str(message.channel.id) == MINECRAFT_CHANNEL}, {repr(message.content)=}")
+    
     # Très important : Permet aux commandes (comme !ping, !salut) de continuer à fonctionner
     await bot.process_commands(message)
 
@@ -241,45 +253,35 @@ async def suggestion(ctx, *, suggestion_text: str):
     Usage : !suggestion <votre suggestion>"""
     if not suggestion_text:
         await ctx.send("Veuillez fournir une suggestion.")
-    else:
-        await ctx.send(f"Merci pour votre suggestion : `{suggestion_text}`\nNous l'examinerons bientôt !")
+        return
+
+    await ctx.send(f"Merci pour votre suggestion : `{suggestion_text}`\nNous l'examinerons bientôt !")
+
+    # Crée l'embed une seule fois avant la boucle
+    embed = discord.Embed(
+        title="💡 Nouvelle suggestion",
+        description=suggestion_text,
+        color=discord.Color.blurple()
+    )
+    embed.set_author(name=str(ctx.author), icon_url=ctx.author.display_avatar.url)
+    embed.set_footer(text=f"ID de l'utilisateur : {ctx.author.id}")
+
+    for channel_id in SUGGESTION_CHANNELS:
         try:
-                # Récupère le salon par son ID
-                # bot.get_channel est rapide mais ne trouve que les salons en cache.
-                # bot.fetch_channel ferait une requête API mais est plus lent.
-                # Pour une commande admin, get_channel est souvent suffisant ou on peut le combiner.
-                target_channel = bot.get_channel(SUGGESTIONS_CHANNEL_ID)
-        
-                if not target_channel:
-                    # Tente de fetch le canal s'il n'est pas en cache
-                    target_channel = await bot.fetch_channel(SUGGESTIONS_CHANNEL_ID)
-                    
-                if not target_channel:
-                    return
-        
-                # Vérifie que c'est un salon textuel
-                if not isinstance(target_channel, discord.TextChannel):
-                    return
+            target_channel = bot.get_channel(channel_id)
 
-                # Crée un embed propre pour présenter la suggestion
-                embed = discord.Embed(
-                    title="💡 Nouvelle suggestion",
-                    description=suggestion_text,
-                    color=discord.Color.blurple()
-                )
-                embed.set_author(name=str(ctx.author), icon_url=ctx.author.avatar.url if ctx.author.avatar else ctx.author.default_avatar.url)
-                embed.set_footer(text=f"ID de l'utilisateur : {ctx.author.id}")
+            if not target_channel:
+                target_channel = await bot.fetch_channel(channel_id)
 
-                # Envoie l'embed dans le salon cible
-                sent_message = await target_channel.send(embed=embed)
-                
-                # Optionnel : Ajoute des réactions pour permettre aux membres de voter (Pouce vert / Pouce rouge)
-                await sent_message.add_reaction("👍")
-                await sent_message.add_reaction("👎")
+            if not isinstance(target_channel, discord.TextChannel):
+                continue
+
+            sent_message = await target_channel.send(embed=embed)
+            await sent_message.add_reaction("👍")
+            await sent_message.add_reaction("👎")
 
         except Exception as e:
-            # En production, il est préférable d'afficher l'erreur dans la console pour le debug : print(e)
-            pass
+            print(f"Erreur lors de l'envoi de la suggestion dans le salon {channel_id} : {e}")
 
 # --- fonctionnalités api ---
 @bot.command(name="stat")
@@ -298,7 +300,7 @@ async def stat(ctx, joueur: str, categorie: str, statistique: str):
         if valeur_formatee[1]:
             valeur_formatee = f"{valeur_formatee[0]} {valeur_formatee[1]}"
         else:
-            valeur_formatee=valeur_formatee[0]
+            valeur_formatee = valeur_formatee[0]
         await ctx.send(f"📊 **{joueur}** -> `{categorie}/{statistique}` : **{valeur_formatee}**")
     else:
         await ctx.send(f"❌ Impossible de trouver des données pour **{joueur}** avec cette statistique.")
@@ -341,19 +343,20 @@ async def top_stats(ctx, category: str, stat: str, *args):
         )
 
     if players:
-        description = f"Classement pour **{category}/{stat}**\n*(Ordre : `{order}` | Limite : `{limit}` | Bots ignorés : `{ignore_bots}` | Inconnus ignorés : `{ignore_unknown}`)*\n\n"
+        lignes = []
         
         for p in players:
             valeur_formatee = api.formater_nombre(p["value"])
-            unit_str = f" {unit}" if unit else ""
-            description += f"**#{p['rank']}** - {p.get('name', 'Joueur Inconnu...')} : `{valeur_formatee}{unit_str}`\n"
+            if isinstance(valeur_formatee, (tuple, list)):
+                val_str = f"{valeur_formatee[0]} {valeur_formatee[1]}".strip() if valeur_formatee[1] else str(valeur_formatee[0])
+            else:
+                val_str = str(valeur_formatee)
 
-        embed = discord.Embed(
-            title="🏆 Classement Minecraft",
-            description=description,
-            color=discord.Color.gold()
-        )
-        await ctx.send(embed=embed)
+            unit_str = f" {unit}" if unit else ""
+            nom_joueur = p.get("name", "Joueur Inconnu...")
+            lignes.append(f"**#{p['rank']}** - {nom_joueur} : `{val_str}{unit_str}`")
+
+        await ctx.send("\n".join(lignes))
     else:
         await ctx.send(f"❌ Impossible de récupérer le classement pour **{category}/{stat}**.")
 
