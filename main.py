@@ -3,18 +3,20 @@ from discord.ext import commands
 import os
 from dotenv import load_dotenv
 import random
+import asyncio
+import logging
+import datetime
 import api
+from minecraft_role import MinecraftRoleView
 
 # Charge les variables d'environnement depuis le fichier .env
 load_dotenv()
 TOKEN = os.getenv('DISCORD_TOKEN')
 
 # Définit les intents nécessaires pour le bot
-# Pour les intents privilégiés (members, message_content), assurez-vous de les avoir activés sur le portail développeur.
+# Activer Message Content Intent dans le portail développeur Discord.
 intents = discord.Intents.default()
-intents.members = True # Nécessaire pour accéder aux informations des membres
-intents.message_content = True # Nécessaire pour lire le contenu des messages
-intents.presences = True # Nécessaire pour connaître le statut des membres
+intents.message_content = True  # Nécessaire pour lire le contenu des messages
 
 IGNORED_CHANNELS = [
     "690562112795312198",
@@ -22,25 +24,44 @@ IGNORED_CHANNELS = [
 ]
 MINECRAFT_CHANNEL = "1301058580379865098"
 SUGGESTION_CHANNELS = ["1565418572715524286", "1578554568537538580"]
+EDIT_CHANNEL = "1578785400380723300"
+
 
 # Définit le préfixe des commandes (par exemple, "!ping" pour appeler la commande "ping")
-bot = commands.Bot(command_prefix="!", intents=intents)
+class BoatBot(commands.Bot):
+    async def setup_hook(self):
+        self.minecraft_role = MinecraftRoleView()
+        self.add_view(self.minecraft_role)
+        for command in ("scrap", "scrap_full"):
+            self.remove_command(command)
+
+
+bot = BoatBot(
+    command_prefix="!",
+    intents=intents,
+    max_messages=128,
+    member_cache_flags=discord.MemberCacheFlags.none()
+)
+
 
 # Événement lorsque le bot est prêt et connecté à Discord
 @bot.event
 async def on_ready():
     print(f'{bot.user} est connecté à Discord!')
-    # Vous pouvez envoyer un message à un salon spécifique quand le bot est en ligne
-    # Remplacez 'NOM_DU_SALON' par le nom du salon où vous voulez envoyer le message
-    # Ou utilisez l'ID du salon pour plus de fiabilité : channel = bot.get_channel(ID_DU_SALON)
+    try:
+        await bot.minecraft_role.publish(bot, int(MINECRAFT_CHANNEL))
+    except (RuntimeError, discord.HTTPException, OSError):
+        logging.getLogger(__name__).exception("Configuration du bouton Minecraft incomplète")
+
     for guild in bot.guilds:
         for channel in guild.text_channels:
-            if "tests-bot" in channel.name.lower(): # Cherche un salon nommé "tests-bot"
+            if "tests-bot" in channel.name.lower():  # Cherche un salon nommé "tests-bot"
                 print(f"Salon 'tests-bot' trouvé dans {guild.name}")
                 # await channel.send(f'Salut les gars ! {bot.user} est en ligne !')
-                break # Une fois trouvé, on sort
+                break  # Une fois trouvé, on sort
         else:
             print(f"Aucun salon 'tests-bot' trouvé sur le serveur {guild.name}")
+
 
 @bot.event
 async def on_message(message):
@@ -52,89 +73,79 @@ async def on_message(message):
     ignored = str(message.channel.id) in IGNORED_CHANNELS
 
     # Convertit le contenu du message en minuscules pour une détection insensible à la casse
-    message_content = message.content.strip()  # Enlève les espaces superflus au début et à la fin
     message_content_lower = message.content.lower()
-    message_emitter = message.author.name.lower() if message.author else "inconnu"
 
-    # Vérifie si "quoi" est présent dans le message
+    # Vérifie si le bot est mentionné ou son nom utilisé
     if not ignored:
-        if "quoi" in message_content_lower:
-            if random.randint(1, 5) <= 4:  # 80% de chance de répondre "feur."
-                await message.reply(f"feur.", mention_author=False)
-            elif random.choice([False, True]):  # 10% de chance de répondre "coubeh."
-                await message.reply(f"coubeh.", mention_author=False)
-            else:  # 10% de chance de répondre par un GIF feur
-                await message.reply("https://tenor.com/bN6ju.gif", mention_author=False)
-        elif "qui" in message_content_lower and "?" in message_content_lower:
-            gifs = [
-                "https://tenor.com/bz5cI.gif",
-                "https://tenor.com/beZPA.gif",
-                "https://tenor.com/SYpl.gif",
-                "https://tenor.com/bFazm.gif"
-            ]
-            await message.reply(random.choice(gifs), mention_author=False)
-        elif "faim" in message_content_lower or "mange" in message_content_lower or "bouffe" in message_content_lower or "la dalle" in message_content_lower:
-            gifs = [
-                "https://tenor.com/bnEBD.gif"
-            ]
-            await message.reply(random.choice(gifs), mention_author=False)
-        elif message.guild.me.display_name.lower() in message_content_lower or bot.user.mention in message_content_lower:
+        if (message.guild and message.guild.me.display_name.lower() in message_content_lower) or bot.user.mention in message_content_lower:
             # Si le bot est mentionné ou son nom est utilisé, il répondra
-            await message.reply(f"C'est moi ^^", mention_author=False)
-        elif message.mention_everyone:
-            gifs = [
-                "https://tenor.com/bqyGy.gif",
-                "https://cdn3.emoji.gg/emojis/4879-pepe-ateveryoneping.gif"
-            ]
-            await message.reply(random.choice(gifs), mention_author=False)
-    
+            await message.reply("C'est moi ^^", mention_author=False)
+
     if "bite" in message_content_lower or "zizi" in message_content_lower or "queue" in message_content_lower or "couille" in message_content_lower:
-        await message.add_reaction("🍆")  # Ajoute une réaction aubergine si "bite" est mentionné
-    
-    # if message_emitter == "romain_3251" and message_content.startswith(".botsay "):
-    #     # Si le message commence par ".say ", le bot répète le reste du message et supprime le message original
-    #     await message.delete()
-    #     try:
-    #         content_to_repeat = message_content[message_content.index("|")+1:]
-    #         if content_to_repeat:
-    #             if message.channel_mentions:
-    #                 # Si le message mentionne un salon, envoie le message dans ce salon
-    #                 channel = message.channel_mentions[0]
-    #                 await channel.send(content_to_repeat)
-    #             else:
-    #                 # Sinon, envoie le message dans le même salon
-    #                 await message.channel.send(content_to_repeat)
-    #     except ValueError:
-    #         content_to_repeat = message_content[8:]
-    #         await message.channel.send(content_to_repeat)
-    
-    # process la commande si elle vient de #minecraft-chat de la boucherie de papi
+        await message.add_reaction("🍆")  # Ajoute une réaction aubergine si un mot-clé est mentionné
+
+    # Process la commande si elle vient de #minecraft-chat de la boucherie de papi
     if message.author.bot and str(message.channel.id) == MINECRAFT_CHANNEL:
-        # Optionnel : filtrer uniquement un bot/webhook précis
-        # if message.author.id == BOT_PONT_ID:
-        # print(f"bot : {message.author.bot=}, {str(message.channel.id) == MINECRAFT_CHANNEL}, {repr(message.content)=}")
         ctx = await bot.get_context(message)
         if ctx.valid:
             await bot.invoke(ctx)
         return
-    # else:
-    #     print(f"nobot : {message.author.bot=}, {str(message.channel.id) == MINECRAFT_CHANNEL}, {repr(message.content)=}")
-    
+
     # Très important : Permet aux commandes (comme !ping, !salut) de continuer à fonctionner
     await bot.process_commands(message)
 
-# on message_edit pour répondre aux modifications de message
+
+# on_message_edit pour logguer les modifications de message
 @bot.event
-async def on_message_edit(before, after):
-    """Répond aux modifications de message."""
-    # Ignore les messages du bot lui-même
-    if before.author == bot.user:
+async def on_message_edit(before: discord.Message, after: discord.Message):
+    """Envoie un embed dans un salon dédié lorsqu'un membre modifie un message."""
+    # Ignore les messages du bot ou hors serveur (DM)
+    if before.author == bot.user or after.guild is None:
         return
 
-    assert type(before) is discord.Message  # Assure que le message avant modification est bien de type discord.Message
-    assert type(after) is discord.Message  # Assure que le message après modification est bien de type discord.Message
+    # Évite de déclencher l'embed si seul l'aperçu de lien (embed) a été ajouté/modifié
+    if before.content == after.content:
+        return
 
-    await after.add_reaction("👀")
+    channel = after.guild.get_channel(int(EDIT_CHANNEL))
+    if channel is None:
+        channel = await bot.fetch_channel(int(EDIT_CHANNEL))
+
+    if not isinstance(channel, (discord.TextChannel, discord.Thread)):
+        return
+
+    before_text = before.content or "*[Aucun contenu texte — pièce jointe ou embed]*"
+    after_text = after.content or "*[Aucun contenu texte — pièce jointe ou embed]*"
+
+    # Limite Discord pour la valeur d'un champ d'embed : 1024 caractères
+    if len(before_text) > 1024:
+        before_text = before_text[:1021] + "..."
+    if len(after_text) > 1024:
+        after_text = after_text[:1021] + "..."
+
+    embed = discord.Embed(
+        title="✏️ Message modifié",
+        description=f"Un message de {after.author.mention} a été modifié dans {after.channel.mention}.",
+        color=discord.Color.orange(),
+        timestamp=discord.utils.utcnow(),
+    )
+
+    if after.author.display_avatar:
+        embed.set_author(
+            name=f"{after.author.display_name} ({after.author.name})",
+            icon_url=after.author.display_avatar.url,
+        )
+
+    embed.add_field(name="Avant", value=before_text, inline=False)
+    embed.add_field(name="Après", value=after_text, inline=False)
+    embed.add_field(
+        name="Lien",
+        value=f"[Aller au message]({after.jump_url})",
+        inline=False,
+    )
+    embed.set_footer(text=f"ID Auteur : {after.author.id} • ID Message : {after.id}")
+
+    await channel.send(embed=embed)
 
 
 # Commande simple : !ping
@@ -143,19 +154,21 @@ async def ping(ctx):
     """Répond avec 'Pong!' lorsque la commande !ping est appelée."""
     await ctx.send("Pong!")
 
+
 # Commande pour saluer un utilisateur
 @bot.command(name="salut")
 async def salut(ctx):
     """Répond avec un message de salutation."""
     await ctx.send(f"Salut, {ctx.author.display_name} !")
 
+
 # Commande pour donner l'heure actuelle
-import datetime
 @bot.command(name="heure")
 async def heure(ctx):
     """Affiche l'heure actuelle."""
     current_time = datetime.datetime.now().strftime("%H:%M:%S")
     await ctx.send(f"Il est actuellement {current_time}.")
+
 
 # Commande pour lancer des dés (entrées : nombre de dés et nombre de faces)
 @bot.command(name="lancer_des")
@@ -170,8 +183,11 @@ async def lancer_des(ctx, nombre_de_des: int = 1, nombre_de_faces: int = 6):
         await ctx.send("Veuillez entrer un nombre valide de faces (>= 2)")
         return
 
-    resultats = [random.randint(1, nombre_de_faces) for _ in range(nombre_de_des)]
-    await ctx.send(f"Résultats du lancer de {nombre_de_des} dé{"s" if nombre_de_des>1 else ""} à {nombre_de_faces} faces : {sum(resultats)}")
+    if nombre_de_des > 1000:
+        return await ctx.send("Maximum 1000 dés.")
+    total = sum(random.randint(1, nombre_de_faces) for _ in range(nombre_de_des))
+    await ctx.send(f"Résultats du lancer de {nombre_de_des} dé{'s' if nombre_de_des > 1 else ''} à {nombre_de_faces} faces : {total}")
+
 
 @bot.command(name="rizz")
 async def rizz(ctx, *, user: discord.Member = None):
@@ -180,7 +196,7 @@ async def rizz(ctx, *, user: discord.Member = None):
     Usage : !rizz @utilisateur"""
     if user is None:
         user = ctx.author
-    
+
     compliments = [
         "Ton père est un voleur, il a volé toutes les étoiles du ciel pour faire briller tes yeux.",
         "Si la beauté était un crime, tu serais en prison à vie.",
@@ -192,6 +208,7 @@ async def rizz(ctx, *, user: discord.Member = None):
     compliment = random.choice(compliments)
     await ctx.send(f"{user.mention}, {compliment}")
 
+
 @bot.command(name="anti_rizz")
 async def anti_rizz(ctx, *, user: discord.Member = None):
     """Fait une blague à un utilisateur ou à soi-même.
@@ -199,7 +216,7 @@ async def anti_rizz(ctx, *, user: discord.Member = None):
     Usage : !anti_rizz @utilisateur"""
     if user is None:
         user = ctx.author
-    
+
     blagues = [
         "J'ai cru qu'il y avait un tremblement de terre, mais en fait c'était juste toi qui marchais.",
         "Ton père c'est pas un voleur ? Parce qu'il me doit 20 balles c't'enculé.",
@@ -210,6 +227,7 @@ async def anti_rizz(ctx, *, user: discord.Member = None):
     blague = random.choice(blagues)
     await ctx.send(f"{user.mention}, {blague}")
 
+
 @bot.command(name="ta_mere")
 async def ta_mere(ctx, *, user: discord.Member = None):
     """Fait une blague sur la mère d'un utilisateur ou à soi-même.
@@ -217,7 +235,7 @@ async def ta_mere(ctx, *, user: discord.Member = None):
     Usage : !ta_mere @utilisateur"""
     if user is None:
         user = ctx.author
-    
+
     blagues_mere = [
         "Ta mère elle est tellement grosse qu'il y a un décalage horaire entre ses deux fesses.",
         "Ta mère elle est tellement grosse que quand elle se pèse il y a son numéro de téléphone qui s'affiche.",
@@ -232,6 +250,7 @@ async def ta_mere(ctx, *, user: discord.Member = None):
     blague_mere = random.choice(blagues_mere)
     await ctx.send(f"{user.mention}, {blague_mere}")
 
+
 @bot.command(name="troll")
 async def troll(ctx):
     """Envoie un GIF troll"""
@@ -241,11 +260,11 @@ async def troll(ctx):
         "https://tenor.com/bXTQx.gif",
         "https://tenor.com/rRqKKcTsgmS.gif",
         "https://tenor.com/oKox3E4WHIc.gif"
-    
     ]
 
     gif = random.choice(gifs_troll)
     await ctx.send(gif)
+
 
 @bot.command(name="suggestion")
 async def suggestion(ctx, *, suggestion_text: str):
@@ -268,10 +287,10 @@ async def suggestion(ctx, *, suggestion_text: str):
 
     for channel_id in SUGGESTION_CHANNELS:
         try:
-            target_channel = bot.get_channel(channel_id)
+            target_channel = bot.get_channel(int(channel_id))
 
             if not target_channel:
-                target_channel = await bot.fetch_channel(channel_id)
+                target_channel = await bot.fetch_channel(int(channel_id))
 
             if not isinstance(target_channel, discord.TextChannel):
                 continue
@@ -283,27 +302,22 @@ async def suggestion(ctx, *, suggestion_text: str):
         except Exception as e:
             print(f"Erreur lors de l'envoi de la suggestion dans le salon {channel_id} : {e}")
 
+
 # --- fonctionnalités api ---
 @bot.command(name="stat")
 async def stat(ctx, joueur: str, categorie: str, statistique: str):
     """Affiche une statistique précise d'un joueur Minecraft.
     Usage : !mstat <joueur> <categorie> <statistique>
     Exemple : !mstat NitneuKing custom play_time"""
-    
-    # Optionnel : Indiquer que le bot traite la demande (utile si l'API met une seconde à répondre)
     async with ctx.typing():
-        # Appel de la fonction de votre module
-        valeur_brute = api.get_player_stat(joueur, categorie, statistique)
+        valeur_brute, unit = await asyncio.to_thread(api.get_player_stat, joueur, categorie, statistique)
 
     if valeur_brute is not None:
-        valeur_formatee = api.formater_nombre(valeur_brute)
-        if valeur_formatee[1]:
-            valeur_formatee = f"{valeur_formatee[0]} {valeur_formatee[1]}"
-        else:
-            valeur_formatee = valeur_formatee[0]
+        valeur_formatee = f"{api.formater_nombre(valeur_brute)} {unit}".strip()
         await ctx.send(f"📊 **{joueur}** -> `{categorie}/{statistique}` : **{valeur_formatee}**")
     else:
         await ctx.send(f"❌ Impossible de trouver des données pour **{joueur}** avec cette statistique.")
+
 
 @bot.command(name="top")
 async def top_stats(ctx, category: str, stat: str, *args):
@@ -312,13 +326,11 @@ async def top_stats(ctx, category: str, stat: str, *args):
     Usage : !top <categorie> <statistique> [limit:X] [asc/desc] [ignorebots] [ignoreunknown]
     Exemple : !top custom deaths limit:5 asc ignoreunknown
     """
-    # Valeurs par défaut
     limit = 3
     order = "desc"
     ignore_bots = True
     ignore_unknown = True
 
-    # Analyse des arguments optionnels (peu importe l'ordre)
     for arg in args:
         arg_lower = arg.lower()
         if arg_lower.startswith("limit:"):
@@ -336,15 +348,14 @@ async def top_stats(ctx, category: str, stat: str, *args):
             ignore_unknown = False
 
     async with ctx.typing():
-        # Appel de la fonction du module avec les paramètres dynamiques
-        players, unit = api.get_stats_ranking(
-            category, stat, limit=limit, order=order, 
+        players, unit = await asyncio.to_thread(
+            api.get_stats_ranking, category, stat, limit=max(1, min(25, limit)), order=order,
             ignore_bots=ignore_bots, ignore_unknown=ignore_unknown
         )
 
     if players:
         lignes = []
-        
+
         for p in players:
             valeur_formatee = api.formater_nombre(p["value"])
             if isinstance(valeur_formatee, (tuple, list)):
@@ -360,6 +371,7 @@ async def top_stats(ctx, category: str, stat: str, *args):
     else:
         await ctx.send(f"❌ Impossible de récupérer le classement pour **{category}/{stat}**.")
 
+
 # Commande pour afficher les informations du bot
 @bot.command(name="info")
 async def info(ctx):
@@ -371,6 +383,7 @@ async def info(ctx):
     embed.set_thumbnail(url=bot.user.avatar.url if bot.user.avatar else "")
     await ctx.send(embed=embed)
 
+
 # Commande pour afficher la liste des commandes disponibles
 @bot.command(name="aide")
 async def aide(ctx):
@@ -380,34 +393,28 @@ async def aide(ctx):
     embed.add_field(name="Commandes", value="\n".join(commands_list), inline=False)
     await ctx.send("\n".join(commands_list))
 
+
 @bot.command(name="sendto", help="[ADMIN] Envoie un message dans un salon spécifique par son ID. Usage: !sendto <ID_SALON> <message>", hidden=True)
-@commands.is_owner() # CLÉ : Seul le propriétaire du bot peut utiliser cette commande
+@commands.is_owner()
 async def send_message_to_channel(ctx, channel_id: int, *, message_content: str):
     """
     Permet d'envoyer un message à un salon spécifique par son ID.
     Seul le propriétaire du bot peut l'utiliser.
     """
     try:
-        # Récupère le salon par son ID
-        # bot.get_channel est rapide mais ne trouve que les salons en cache.
-        # bot.fetch_channel ferait une requête API mais est plus lent.
-        # Pour une commande admin, get_channel est souvent suffisant ou on peut le combiner.
         target_channel = bot.get_channel(channel_id)
 
         if not target_channel:
-            # Tente de fetch le canal s'il n'est pas en cache
             target_channel = await bot.fetch_channel(channel_id)
-            
+
         if not target_channel:
             await ctx.send(f"Erreur : Salon avec l'ID {channel_id} introuvable.")
             return
 
-        # Vérifie que c'est un salon textuel
         if not isinstance(target_channel, discord.TextChannel):
             await ctx.send(f"Erreur : Le salon {target_channel.mention} (ID: {channel_id}) n'est pas un salon textuel.")
             return
 
-        # Envoie le message
         await target_channel.send(message_content)
         await ctx.send(f"Message envoyé dans le salon {target_channel.mention} du serveur '{target_channel.guild.name}' !")
 
@@ -418,15 +425,15 @@ async def send_message_to_channel(ctx, channel_id: int, *, message_content: str)
     except Exception as e:
         await ctx.send(f"Une erreur inattendue est survenue : {e}")
 
+
 @bot.command(name="respondto", help="[ADMIN] Répond à un message spécifique dans un salon donné. Usage: !respondto <ID_MESSAGE> <message>", hidden=True)
-@commands.is_owner() # CLÉ : Seul le propriétaire du bot peut utiliser cette commande
+@commands.is_owner()
 async def respond_to_message(ctx, message_id: int, *, response_content: str):
     """
     Permet de répondre à un message spécifique par son ID.
     Seul le propriétaire du bot peut l'utiliser.
     """
     try:
-        # Récupère le message par son ID
         target_message = None
         for guild in bot.guilds:
             for channel in guild.text_channels:
@@ -443,7 +450,6 @@ async def respond_to_message(ctx, message_id: int, *, response_content: str):
             await ctx.send(f"Erreur : Message avec l'ID {message_id} introuvable.")
             return
 
-        # Répond au message
         await target_message.reply(response_content, mention_author=False)
         await ctx.send(f"Réponse envoyée au message ID {message_id} dans le salon {target_message.channel.mention} du serveur '{target_message.guild.name}' !")
 
@@ -454,8 +460,9 @@ async def respond_to_message(ctx, message_id: int, *, response_content: str):
     except Exception as e:
         await ctx.send(f"Une erreur inattendue est survenue : {e}")
 
+
 @bot.command(name="scrap", help="[ADMIN] scrappe l'intégralité des messages d'une personne spécifique sur un salon spécifique et stocke tous les messages dans un fichier texte", hidden=True)
-@commands.is_owner() # CLÉ : Seul le propriétaire du bot peut utiliser cette commande
+@commands.is_owner()
 async def scrap_messages(ctx, channel_id: int, user_id: int):
     """
     Scrappe tous les messages d'un utilisateur spécifique dans un salon donné et les stocke dans un fichier texte.
@@ -466,7 +473,7 @@ async def scrap_messages(ctx, channel_id: int, user_id: int):
 
         if not target_channel:
             target_channel = await bot.fetch_channel(channel_id)
-            
+
         if not target_channel:
             await ctx.send(f"Erreur : Salon avec l'ID {channel_id} introuvable.")
             return
@@ -502,8 +509,9 @@ async def scrap_messages(ctx, channel_id: int, user_id: int):
     except Exception as e:
         await ctx.send(f"Une erreur inattendue est survenue : {e}")
 
+
 @bot.command(name="scrap_full", help="[ADMIN] scrappe l'intégralité des messages de tout le monde sur un salon spécifique et stocke tous les messages dans un fichier texte", hidden=True)
-@commands.is_owner() # CLÉ : Seul le propriétaire du bot peut utiliser cette commande
+@commands.is_owner()
 async def scrap_full_channel(ctx, channel_id: int):
     """
     Scrappe tous les messages dans un salon donné et les stocke dans un fichier texte.
@@ -514,7 +522,7 @@ async def scrap_full_channel(ctx, channel_id: int):
 
         if not target_channel:
             target_channel = await bot.fetch_channel(channel_id)
-            
+
         if not target_channel:
             await ctx.send(f"Erreur : Salon avec l'ID {channel_id} introuvable.")
             return
@@ -544,8 +552,9 @@ async def scrap_full_channel(ctx, channel_id: int):
     except Exception as e:
         await ctx.send(f"Une erreur inattendue est survenue : {e}")
 
+
 # Exécute le bot avec le token
-if TOKEN:
+if __name__ == "__main__":
+    if not TOKEN:
+        raise SystemExit("DISCORD_TOKEN manquant.")
     bot.run(TOKEN)
-else:
-    print("Erreur: Le token Discord n'a pas été trouvé. Assurez-vous que le fichier .env est configuré correctement.")
