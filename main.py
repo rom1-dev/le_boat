@@ -8,6 +8,8 @@ import logging
 import datetime
 import api
 from minecraft_role import MinecraftRoleView
+import json
+import re
 
 # Charge les variables d'environnement depuis le fichier .env
 load_dotenv()
@@ -393,19 +395,145 @@ async def aide(ctx):
     embed.add_field(name="Commandes", value="\n".join(commands_list), inline=False)
     await ctx.send("\n".join(commands_list))
 
+# FONCTIONNALITES DE MESSAGE
 
-@bot.command(name="sendto", help="[ADMIN] Envoie un message dans un salon spécifique par son ID. Usage: !sendto <ID_SALON> <message>", hidden=True)
-@commands.is_owner()
-async def send_message_to_channel(ctx, channel_id: int, *, message_content: str):
+
+MESSAGE_LINK_REGEX = re.compile(
+    r"^<?https?://(?:ptb\.|canary\.)?discord(?:app)?\.com/channels/(\d+|@me)/(\d+)/(\d+)>?$"
+)
+
+
+async def fetch_message_from_link(
+    bot: commands.Bot,
+    ctx: commands.Context,
+    message_link: str,
+) -> discord.Message | None:
     """
-    Permet d'envoyer un message à un salon spécifique par son ID.
-    Seul le propriétaire du bot peut l'utiliser.
+    Parse un lien de message Discord et récupère directement le message via son salon.
+    Retourne None (et envoie un message d'erreur dans ctx) si le lien est invalide.
     """
+    match = MESSAGE_LINK_REGEX.match(message_link.strip())
+    if not match:
+        await ctx.send(
+            "Erreur : Lien de message invalide. Format attendu : "
+            "`https://discord.com/channels/<ID_SERVEUR>/<ID_SALON>/<ID_MESSAGE>`"
+        )
+        return None
+
+    _, channel_id_str, message_id_str = match.groups()
+    channel_id = int(channel_id_str)
+    message_id = int(message_id_str)
+
     try:
-        target_channel = bot.get_channel(channel_id)
+        channel = bot.get_channel(channel_id) or await bot.fetch_channel(channel_id)
+    except (discord.NotFound, discord.Forbidden, discord.HTTPException):
+        await ctx.send(f"Erreur : Salon avec l'ID `{channel_id}` introuvable ou inaccessible.")
+        return None
 
-        if not target_channel:
-            target_channel = await bot.fetch_channel(channel_id)
+    if not isinstance(channel, (discord.TextChannel, discord.Thread, discord.DMChannel, discord.GroupChannel)):
+        await ctx.send(f"Erreur : Le salon avec l'ID `{channel_id}` ne permet pas de récupérer des messages.")
+        return None
+
+    try:
+        return await channel.fetch_message(message_id)
+    except discord.NotFound:
+        await ctx.send(f"Erreur : Message avec l'ID `{message_id}` introuvable dans {getattr(channel, 'mention', channel_id)}.")
+        return None
+    except discord.Forbidden:
+        await ctx.send(f"Erreur de permissions : Impossible de lire le message `{message_id}` dans ce salon.")
+        return None
+
+
+async def build_embed_from_attachment(
+    ctx: commands.Context,
+    base_dict: dict | None = None,
+) -> tuple[discord.Embed | None, bool]:
+    """
+    Récupère et parse un fichier JSON attaché au message de la commande.
+    Retourne (embed_ou_None, a_echoue).
+    """
+    json_attachment = next(
+        (att for att in ctx.message.attachments if att.filename.lower().endswith(".json")),
+        None,
+    )
+    if not json_attachment:
+        return None, False
+
+    try:
+        raw_bytes = await json_attachment.read()
+        data = json.loads(raw_bytes.decode("utf-8"))
+    except UnicodeDecodeError:
+        await ctx.send("Erreur : Le fichier JSON doit être encodé en UTF-8.")
+        return None, True
+    except json.JSONDecodeError as e:
+        await ctx.send(f"Erreur : JSON invalide dans `{json_attachment.filename}` ({e}).")
+        return None, True
+
+    if not isinstance(data, dict):
+        await ctx.send("Erreur : La racine du JSON doit être un objet (`{...}`).")
+        return None, True
+
+    embed_payload = data.get("embed") if isinstance(data.get("embed"), dict) else data
+
+    if isinstance(embed_payload.get("color"), str):
+        color_str = embed_payload["color"].strip().lstrip("#")
+        if color_str.lower().startswith("0x"):
+            color_str = color_str[2:]
+        try:
+            embed_payload = {**embed_payload, "color": int(color_str, 16)}
+        except ValueError:
+            await ctx.send("Erreur : La propriété `color` doit être un entier ou un code hexadécimal valide.")
+            return None, True
+
+    merged_dict = {**base_dict, **embed_payload} if base_dict is not None else embed_payload
+
+    try:
+        return discord.Embed.from_dict(merged_dict), False
+    except Exception as e:
+        await ctx.send(f"Erreur lors de la création de l'embed depuis le JSON : {e}")
+        return None, True
+
+
+def resolve_emoji(bot: commands.Bot, emoji_input: str) -> discord.Emoji | str:
+    """
+    Résout un emoji Unicode, un format <:nom:id>, un ID numérique ou un nom d'emoji
+    parmi les serveurs du bot.
+    """
+    cleaned = emoji_input.strip()
+
+    if cleaned.startswith("<") and cleaned.endswith(">") and ":" in cleaned:
+        parts = cleaned.strip("<>").split(":")
+        if len(parts) == 3 and parts[2].isdigit():
+            custom = bot.get_emoji(int(parts[2]))
+            return custom if custom else cleaned
+
+    if cleaned.isdigit():
+        custom = bot.get_emoji(int(cleaned))
+        if custom:
+            return custom
+
+    name_lookup = cleaned.strip(":")
+    custom_by_name = discord.utils.get(bot.emojis, name=name_lookup)
+    if custom_by_name:
+        return custom_by_name
+
+    return cleaned
+
+
+@bot.command(
+    name="sendto",
+    help="[ADMIN] Envoie un message ou un embed (via JSON) dans un salon par ID. Usage: !sendto <ID_SALON> [message] (+ fichier .json)",
+    hidden=True,
+)
+@commands.is_owner()
+async def send_message_to_channel(
+    ctx: commands.Context,
+    channel_id: int,
+    *,
+    message_content: str | None = None,
+):
+    try:
+        target_channel = bot.get_channel(channel_id) or await bot.fetch_channel(channel_id)
 
         if not target_channel:
             await ctx.send(f"Erreur : Salon avec l'ID {channel_id} introuvable.")
@@ -415,50 +543,196 @@ async def send_message_to_channel(ctx, channel_id: int, *, message_content: str)
             await ctx.send(f"Erreur : Le salon {target_channel.mention} (ID: {channel_id}) n'est pas un salon textuel.")
             return
 
-        await target_channel.send(message_content)
-        await ctx.send(f"Message envoyé dans le salon {target_channel.mention} du serveur '{target_channel.guild.name}' !")
-
-    except discord.NotFound:
-        await ctx.send(f"Erreur : Le salon avec l'ID {channel_id} n'a pas été trouvé (il peut être supprimé ou je n'y ai pas accès).")
-    except discord.Forbidden:
-        await ctx.send(f"Erreur de permissions : Je n'ai pas les droits suffisants pour voir ou accéder au salon avec l'ID {channel_id}.")
-    except Exception as e:
-        await ctx.send(f"Une erreur inattendue est survenue : {e}")
-
-
-@bot.command(name="respondto", help="[ADMIN] Répond à un message spécifique dans un salon donné. Usage: !respondto <ID_MESSAGE> <message>", hidden=True)
-@commands.is_owner()
-async def respond_to_message(ctx, message_id: int, *, response_content: str):
-    """
-    Permet de répondre à un message spécifique par son ID.
-    Seul le propriétaire du bot peut l'utiliser.
-    """
-    try:
-        target_message = None
-        for guild in bot.guilds:
-            for channel in guild.text_channels:
-                try:
-                    target_message = await channel.fetch_message(message_id)
-                    if target_message:
-                        break
-                except discord.NotFound:
-                    continue
-            if target_message:
-                break
-
-        if not target_message:
-            await ctx.send(f"Erreur : Message avec l'ID {message_id} introuvable.")
+        embed, failed = await build_embed_from_attachment(ctx)
+        if failed:
             return
 
-        await target_message.reply(response_content, mention_author=False)
-        await ctx.send(f"Réponse envoyée au message ID {message_id} dans le salon {target_message.channel.mention} du serveur '{target_message.guild.name}' !")
+        if not message_content and not embed:
+            await ctx.send("Erreur : Fournis un texte de message et/ou joins un fichier `.json` d'embed.")
+            return
+
+        await target_channel.send(content=message_content, embed=embed)
+        await ctx.send(
+            f"Message{' + embed' if embed else ''} envoyé dans le salon {target_channel.mention} "
+            f"du serveur '{target_channel.guild.name}' !"
+        )
 
     except discord.NotFound:
-        await ctx.send(f"Erreur : Le message avec l'ID {message_id} n'a pas été trouvé (il peut être supprimé ou je n'y ai pas accès).")
+        await ctx.send(f"Erreur : Le salon avec l'ID {channel_id} n'a pas été trouvé.")
     except discord.Forbidden:
-        await ctx.send(f"Erreur de permissions : Je n'ai pas les droits suffisants pour voir ou accéder au message avec l'ID {message_id}.")
+        await ctx.send(f"Erreur de permissions : Droits insuffisants pour accéder ou envoyer dans {channel_id}.")
     except Exception as e:
         await ctx.send(f"Une erreur inattendue est survenue : {e}")
+
+
+@bot.command(
+    name="respondto",
+    help="[ADMIN] Répond à un message via son lien (avec texte et/ou JSON). Usage: !respondto <LIEN_MESSAGE> [message] (+ fichier .json)",
+    hidden=True,
+)
+@commands.is_owner()
+async def respond_to_message(
+    ctx: commands.Context,
+    message_link: str,
+    *,
+    response_content: str | None = None,
+):
+    try:
+        target_message = await fetch_message_from_link(bot, ctx, message_link)
+        if not target_message:
+            return
+
+        embed, failed = await build_embed_from_attachment(ctx)
+        if failed:
+            return
+
+        if not response_content and not embed:
+            await ctx.send("Erreur : Fournis un texte de réponse et/ou joins un fichier `.json` d'embed.")
+            return
+
+        await target_message.reply(
+            content=response_content,
+            embed=embed,
+            mention_author=False,
+        )
+        guild_name = target_message.guild.name if target_message.guild else "DM"
+        channel_ref = getattr(target_message.channel, "mention", str(target_message.channel.id))
+        await ctx.send(
+            f"Réponse{' + embed' if embed else ''} envoyée au message `{target_message.id}` "
+            f"dans {channel_ref} ('{guild_name}') !"
+        )
+
+    except discord.Forbidden:
+        await ctx.send("Erreur de permissions : Droits insuffisants pour répondre à ce message.")
+    except Exception as e:
+        await ctx.send(f"Une erreur inattendue est survenue : {e}")
+
+
+@bot.command(
+    name="edit",
+    help="[ADMIN] Édite un message du bot via son lien (texte et/ou embed JSON). Usage: !edit <LIEN_MESSAGE> [nouveau_message] (+ fichier .json)",
+    hidden=True,
+)
+@commands.is_owner()
+async def edit_message_by_link(
+    ctx: commands.Context,
+    message_link: str,
+    *,
+    new_content: str | None = None,
+):
+    try:
+        target_message = await fetch_message_from_link(bot, ctx, message_link)
+        if not target_message:
+            return
+
+        if bot.user is None or target_message.author.id != bot.user.id:
+            await ctx.send("Erreur : Impossible d'éditer ce message car il n'a pas été envoyé par le bot.")
+            return
+
+        has_json = any(att.filename.lower().endswith(".json") for att in ctx.message.attachments)
+        if not new_content and not has_json:
+            await ctx.send("Erreur : Fournis un nouveau texte et/ou joins un fichier `.json` pour modifier l'embed.")
+            return
+
+        base_embed_dict = target_message.embeds[0].to_dict() if (has_json and target_message.embeds) else None
+        embed, failed = await build_embed_from_attachment(ctx, base_dict=base_embed_dict)
+        if failed:
+            return
+
+        edit_kwargs: dict = {}
+        if new_content is not None:
+            edit_kwargs["content"] = None if new_content.strip().lower() in {"-clear", "none"} else new_content
+
+        if embed is not None:
+            edit_kwargs["embeds"] = [embed, *target_message.embeds[1:]] if target_message.embeds else [embed]
+
+        await target_message.edit(**edit_kwargs)
+        guild_name = target_message.guild.name if target_message.guild else "DM"
+        channel_ref = getattr(target_message.channel, "mention", str(target_message.channel.id))
+        await ctx.send(
+            f"Message `{target_message.id}` modifié avec succès dans {channel_ref} ('{guild_name}') !"
+        )
+
+    except discord.Forbidden:
+        await ctx.send("Erreur de permissions : Droits insuffisants pour éditer ce message.")
+    except Exception as e:
+        await ctx.send(f"Une erreur inattendue est survenue : {e}")
+
+
+@bot.command(
+    name="react",
+    help="[ADMIN] Ajoute une réaction à un message via son lien. Usage: !react <LIEN_MESSAGE> <emote>",
+    hidden=True,
+)
+@commands.is_owner()
+async def react_to_message(
+    ctx: commands.Context,
+    message_link: str,
+    emote: str,
+):
+    try:
+        target_message = await fetch_message_from_link(bot, ctx, message_link)
+        if not target_message:
+            return
+
+        resolved_emoji = resolve_emoji(bot, emote)
+        await target_message.add_reaction(resolved_emoji)
+        guild_name = target_message.guild.name if target_message.guild else "DM"
+        channel_ref = getattr(target_message.channel, "mention", str(target_message.channel.id))
+        await ctx.send(
+            f"Réaction {resolved_emoji} ajoutée au message `{target_message.id}` "
+            f"dans {channel_ref} ('{guild_name}') !"
+        )
+
+    except discord.HTTPException as e:
+        await ctx.send(
+            f"Erreur : Impossible d'ajouter la réaction `{emote}` (emoji invalide, introuvable ou inaccessible pour le bot) : {e}"
+        )
+    except discord.Forbidden:
+        await ctx.send("Erreur de permissions : Le bot n'a pas la permission d'ajouter des réactions dans ce salon.")
+    except Exception as e:
+        await ctx.send(f"Une erreur inattendue est survenue : {e}")
+
+
+@bot.command(
+    name="remove_react",
+    help="[ADMIN] Retire la réaction du bot sur un message via son lien. Usage: !remove_react <LIEN_MESSAGE> <emote>",
+    hidden=True,
+)
+@commands.is_owner()
+async def remove_reaction_from_message(
+    ctx: commands.Context,
+    message_link: str,
+    emote: str,
+):
+    try:
+        target_message = await fetch_message_from_link(bot, ctx, message_link)
+        if not target_message:
+            return
+
+        if bot.user is None:
+            await ctx.send("Erreur : Utilisateur du bot indisponible.")
+            return
+
+        resolved_emoji = resolve_emoji(bot, emote)
+        await target_message.remove_reaction(resolved_emoji, bot.user)
+        guild_name = target_message.guild.name if target_message.guild else "DM"
+        channel_ref = getattr(target_message.channel, "mention", str(target_message.channel.id))
+        await ctx.send(
+            f"Réaction {resolved_emoji} retirée du message `{target_message.id}` "
+            f"dans {channel_ref} ('{guild_name}') !"
+        )
+
+    except discord.HTTPException as e:
+        await ctx.send(
+            f"Erreur : Impossible de retirer la réaction `{emote}` (emoji invalide ou réaction absente) : {e}"
+        )
+    except discord.Forbidden:
+        await ctx.send("Erreur de permissions : Le bot n'a pas les droits suffisants pour retirer cette réaction.")
+    except Exception as e:
+        await ctx.send(f"Une erreur inattendue est survenue : {e}")
+
+####### fonctionnalités de scrap
 
 
 @bot.command(name="scrap", help="[ADMIN] scrappe l'intégralité des messages d'une personne spécifique sur un salon spécifique et stocke tous les messages dans un fichier texte", hidden=True)
